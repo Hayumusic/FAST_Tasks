@@ -89,9 +89,12 @@
             <h2>Process Explorer</h2>
           </div>
           <div class="button-row">
+            <span class="board-mode-label">Board View</span>
             <label class="populated-toggle"><input type="checkbox" id="populated-only">With use cases only</label>
             <button class="btn btn-sm btn-outline-secondary" data-expand-all>Expand All</button>
             <button class="btn btn-sm btn-outline-secondary" data-collapse-all>Collapse All</button>
+            <a class="btn btn-sm btn-outline-secondary" href="/api/use-cases/template">Download Template</a>
+            <button class="btn btn-sm btn-outline-secondary" id="bulk-upload-open">Bulk Upload</button>
             <button class="btn btn-sm btn-primary" id="add-usecase-from-explorer">Add Use Case</button>
           </div>
         </div>
@@ -125,10 +128,6 @@
             <h2>Use Case Register</h2>
             <p>Operational register for AI, automation, and agentic AI opportunities.</p>
           </div>
-          <div class="button-row">
-            <button class="btn btn-sm btn-outline-secondary" id="bulk-upload-open">Bulk Upload</button>
-            <button class="btn btn-sm btn-primary" id="add-usecase">Add Use Case</button>
-          </div>
         </div>
         <article class="panel table-panel">
           <div class="registry-summary">
@@ -150,18 +149,17 @@
         <div class="section-toolbar">
           <div>
             <h2>Setup</h2>
-            <p>Upload the Excel hierarchy and maintain process items and pillar labels.</p>
+            <p>Maintain the process hierarchy and the separate use-case pillar list.</p>
           </div>
           <div class="button-row">
             <span class="admin-status" id="admin-status">Admin access required</span>
             <button class="btn btn-sm btn-outline-secondary" id="admin-logout" type="button" hidden>Logout</button>
             <form id="hierarchy-import-form" class="import-form">
               <input id="hierarchy-file" name="file" type="file" accept=".xlsx,.xlsm,.csv" class="visually-hidden">
-              <label class="btn btn-sm btn-outline-primary" for="hierarchy-file">Upload Excel</label>
-              <label class="replace-toggle"><input type="checkbox" name="replace"> Replace current setup</label>
+              <label class="btn btn-sm btn-outline-primary" for="hierarchy-file">Upload Hierarchy</label>
+              <label class="replace-toggle"><input type="checkbox" name="replace"> Replace hierarchy and delete all use cases</label>
             </form>
             <button class="btn btn-sm btn-outline-primary" id="add-node">Add Hierarchy Item</button>
-            <button class="btn btn-sm btn-primary" id="add-pillar">Add Pillar</button>
           </div>
         </div>
         <div class="setup-grid">
@@ -174,9 +172,14 @@
           </article>
           <article class="panel table-panel">
             <div class="panel-heading">
-              <h2>Pillar Labels</h2>
-              <span>Classification and filtering labels</span>
+              <div><h2>Use-case Pillars</h2><span>Optional tags for individual use cases</span></div>
             </div>
+            <div class="button-row pillar-toolbar">
+              <a class="btn btn-sm btn-outline-secondary" href="/api/pillars/template">Download Template</a>
+              <form id="pillar-import-form" class="import-form"><input id="pillar-file" type="file" accept=".xlsx,.xlsm,.csv" class="visually-hidden"><label class="btn btn-sm btn-outline-primary" for="pillar-file">Upload Pillars</label></form>
+              <button class="btn btn-sm btn-primary" id="add-pillar">Add Pillar</button>
+            </div>
+            <p id="pillar-import-result" role="status"></p>
             <div id="setup-pillars" class="setup-list"></div>
           </article>
         </div>
@@ -201,8 +204,8 @@
             <label>Task<select name="task_id" class="form-select"></select></label>
             <label>Type<select required name="use_case_type" class="form-select"></select></label>
             <label>Status<select required name="status" class="form-select"></select></label>
-            <label>Contributor<select required name="contributor_choice" class="form-select" aria-label="Contributor"></select></label>
-            <label id="new-contributor-label">New Contributor<input name="contributor" class="form-control" autocomplete="name"></label>
+            <label>Contributor<span class="field-help">Choose a saved name, or select Add new contributor.</span><select required name="contributor_choice" class="form-select" aria-label="Contributor"></select></label>
+            <label id="new-contributor-label">New Contributor Name<input name="new_contributor" class="form-control" autocomplete="name"></label>
             <label>Applications<input name="app_tags" class="form-control" list="application-names" placeholder="ServiceNow, SAP, Workday"></label>
             <datalist id="application-names"></datalist>
             <label>Pillar (Optional)<select name="pillar_id" class="form-select"></select></label>
@@ -210,14 +213,18 @@
             <label class="wide">Tool / GPT / Agent Link<input name="tool_url" type="url" class="form-control" placeholder="https://"></label>
             <label>Created Date<input required name="created_date" type="date" class="form-control"></label>
             <label>Last Updated Date<input required name="updated_date" type="date" class="form-control"></label>
+            <div class="wide savings-section">
+            <div class="savings-inputs">
             <label>Current Effort / Run<input name="effort_value" type="number" min="0" step="any" class="form-control" placeholder="Example: 30"></label>
             <label>Effort Unit<select name="effort_unit" class="form-select"><option>Minutes</option><option>Hours</option></select></label>
-            <label>Equivalent Current Cost / Run<span class="field-help">Current cost for one manual run of this task.</span><input name="cost_per_run" type="number" min="0" step="0.01" class="form-control" placeholder="Example: 1500"></label>
+            <label>Manual Cost / Run (USD, Optional)<span class="field-help">Total manual cost in US dollars for one run, not an hourly rate.</span><input name="cost_per_run" type="number" min="0" step="0.01" class="form-control" placeholder="Example: 1500.00"></label>
             <label>Frequency / Month<span class="field-help">How many times this task happens each month.</span><input name="frequency_per_month" type="number" min="0" step="1" class="form-control" placeholder="Example: 20"></label>
             <label>Savings From Automation %<span class="field-help">100% for a fully automated task; lower for partial savings.</span><input name="savings_percent" type="number" min="0" max="100" step="any" value="100" class="form-control"></label>
+            </div>
+            <div class="estimate-preview" id="estimate-preview" role="status" aria-live="polite"></div>
+            </div>
             <label class="wide">Current Problem / Opportunity<span class="field-help">Describe the current pain point, manual work, delay, or opportunity.</span><textarea required name="problem_statement" class="form-control" rows="3"></textarea></label>
             <label class="wide">Short Description Of The Use Case<span class="field-help">Summarize what the automation or use case will do.</span><textarea required name="short_description" class="form-control" rows="3"></textarea></label>
-            <div class="wide estimate-preview" id="estimate-preview" aria-live="polite"></div>
             <div class="wide admin-login-error" id="usecase-error" role="alert" hidden></div>
           </div>
           <div class="modal-footer">
@@ -241,8 +248,8 @@
             <label>Name<input required name="name" class="form-control"></label>
             <label>Type<select required name="type" class="form-select"></select></label>
             <label>Parent<select name="parent_id" class="form-select"></select></label>
-            <label>Pillars<select name="pillar_ids" class="form-select" multiple size="4"></select></label>
             <label>Description<textarea name="description" class="form-control" rows="3"></textarea></label>
+            <div class="admin-login-error" id="node-error" role="alert" hidden></div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline-danger me-auto" id="delete-node">Delete</button>
@@ -264,6 +271,7 @@
             <input type="hidden" name="id">
             <label>Name<input required name="name" class="form-control"></label>
             <label>Description<textarea name="description" class="form-control" rows="3"></textarea></label>
+            <div class="admin-login-error" id="pillar-error" role="alert" hidden></div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline-danger me-auto" id="delete-pillar">Delete</button>

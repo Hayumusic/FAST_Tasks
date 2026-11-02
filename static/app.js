@@ -11,6 +11,7 @@ const state = {
   collapsedBoardNodes: new Set(),
   boardCollapseInitialized: false,
   pendingSetupOpen: false,
+  openTopics: new Set(),
 };
 
 const TYPES = ["Automation", "AI", "Agentic AI"];
@@ -21,7 +22,10 @@ const numberText = (value) => Number(value || 0).toLocaleString(undefined, { max
 
 const qs = (selector, root = document) => root.querySelector(selector);
 const qsa = (selector, root = document) => [...root.querySelectorAll(selector)];
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
 const statusClass = (status) => `status-${status.replaceAll(" ", "-")}`;
 
 async function api(path, options = {}) {
@@ -105,7 +109,7 @@ function renderAdminState() {
   setup.classList.toggle("setup-locked", !state.isAdmin);
   status.textContent = state.isAdmin ? "Admin unlocked" : "Admin access required";
   logout.hidden = !state.isAdmin;
-  qsa("#hierarchy-import-form label, #add-node, #add-pillar", setup).forEach((el) => {
+  qsa("#hierarchy-import-form label, #pillar-import-form label, #add-node, #add-pillar", setup).forEach((el) => {
     el.classList.toggle("disabled", !state.isAdmin);
   });
 }
@@ -127,12 +131,12 @@ function renderMetrics() {
     Automation: countBy("use_case_type", "Automation"),
     AI: countBy("use_case_type", "AI"),
     "Agentic AI": countBy("use_case_type", "Agentic AI"),
-    "Monthly Cost": money(sumBy("estimated_monthly_cost")),
-    "Monthly Savings": money(sumBy("estimated_monthly_savings")),
+    "Monthly Cost (USD)": money(sumBy("estimated_monthly_cost"), false),
+    "Monthly Savings (USD)": money(sumBy("estimated_monthly_savings"), false),
     "Hours Saved / Month": numberText(sumBy("monthly_hours_saved")),
   };
   qs("#metric-grid").innerHTML = Object.entries(counts).map(([label, value]) => `
-    <div class="metric-card"><strong>${value}</strong><span>${label}</span></div>
+    <div class="metric-card${label.endsWith('(USD)') ? ' metric-currency' : ''}"><strong>${value}</strong><span>${label}</span></div>
   `).join("");
 }
 
@@ -161,7 +165,7 @@ function groupedAttachedItems() {
     const label = uc.attached_level === "process" ? uc.process : uc.attached_level === "subprocess" ? uc.subprocess : uc.task;
     if (!level || !label) return;
     const key = String(uc.node_id);
-    const current = map.get(key) || { level, label, count: 0, cases: [] };
+    const current = map.get(key) || { id: uc.node_id, level, label, count: 0, cases: [] };
     current.count += 1;
     current.cases.push(uc);
     map.set(key, current);
@@ -175,10 +179,11 @@ function renderDashboardLists() {
 
   qs("#ranked-list").innerHTML = concentration.length ? `
     <div class="panel-total"><strong>${actualTotal}</strong><span>actual use case${actualTotal === 1 ? "" : "s"} in current filter</span></div>
+    <div class="concentration-header" aria-hidden="true"><span>Level</span><span>Attached Item</span><span>Use Cases</span></div>
     ${concentration.map((item) => `
-    <details class="concentration-topic" ${item.count === 1 ? "open" : ""}>
-      <summary><span class="level-badge">${escapeHtml(item.level)}</span><strong>${escapeHtml(item.label)}</strong><span>${item.count} use case${item.count === 1 ? "" : "s"}</span></summary>
-      ${item.cases.map((uc) => `<div class="topic-case"><button class="btn btn-link edit-usecase" data-id="${uc.id}">${escapeHtml(uc.title)}</button><span>${escapeHtml(uc.status)}</span><strong>${numberText(uc.monthly_hours_saved)} h saved / month</strong></div>`).join("")}
+    <details class="concentration-topic" data-topic-id="${item.id}" ${state.openTopics?.has(String(item.id)) ? "open" : ""}>
+      <summary class="concentration-row"><span class="level-badge level-${item.level.toLowerCase().replace(/[^a-z]+/g, '-')}">${escapeHtml(item.level)}</span><strong>${escapeHtml(item.label)}</strong><span class="concentration-count">${item.count} use case${item.count === 1 ? "" : "s"}<span class="topic-chevron" aria-hidden="true">&#8250;</span></span></summary>
+      ${item.cases.map((uc) => `<div class="topic-case"><div class="topic-copy"><button class="btn btn-link edit-usecase" data-id="${uc.id}">${escapeHtml(uc.title)}</button><p>${escapeHtml(uc.short_description)}</p></div><span>${escapeHtml(uc.status)}</span><div class="topic-savings"><strong>${numberText(uc.monthly_hours_saved)} h saved / month</strong><span>${costSavingsText(uc)}</span></div></div>`).join("")}
     </details>
   `).join("")}
   ` : empty("No matching use cases");
@@ -206,12 +211,12 @@ function renderNode(node, options) {
       <div class="node-row node-${node.type}${selected}" data-node-id="${node.id}">
         ${button}
         <div>
-          <div class="node-title">${node.name}</div>
-          <div class="node-meta">${titleCase(node.type)} · ${node.pillars || "No pillars"}</div>
+          <div class="node-title">${escapeHtml(node.name)}</div>
+          <div class="node-meta">${titleCase(node.type)}</div>
         </div>
         <div class="node-actions">
           <span class="usecase-count">${node.counts?.total || 0}</span>
-          <button class="node-add" data-add-usecase-node="${node.id}" aria-label="Add use case to ${node.name}">Add</button>
+          <button class="node-add" data-add-usecase-node="${node.id}" aria-label="Add use case to ${escapeHtml(node.name)}">Add</button>
         </div>
       </div>
       <div class="node-children${expanded ? "" : " collapsed"}">${(node.children || []).map((child) => renderNode(child, options)).join("")}</div>
@@ -221,23 +226,36 @@ function renderNode(node, options) {
 
 function renderProcessBoard() {
   if (qs("#process-tree")) qs("#process-tree").style.display = "none";
-  qs("#process-board").style.display = "block";
+  qs("#process-board").style.display = "grid";
   const populatedOnly = qs("#populated-only").checked;
-  const row = (node, depth = 0) => {
+  const colors = ["#087f79", "#356dc2", "#a65b20", "#a34570", "#49803e", "#7555a2"];
+  const nodeRow = (node, level) => {
     const count = node.counts?.total || 0;
-    if (populatedOnly && !count) return "";
-    const collapsed = state.collapsedBoardNodes.has(Number(node.id));
-    return `<div class="explorer-branch">
-      <div class="explorer-row ${count ? 'has-cases' : ''} ${Number(state.selectedNodeId) === Number(node.id) ? 'selected' : ''}" style="--depth:${depth}">
-        ${node.children?.length ? `<button type="button" class="branch-toggle" data-board-toggle="${node.id}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${escapeHtml(node.name)}" aria-expanded="${!collapsed}">${collapsed ? '&#8250;' : '&#8964;'}</button>` : '<span class="branch-spacer"></span>'}
-        <button class="branch-name" data-node-id="${node.id}" type="button"><span class="branch-level">${hierarchyLevelLabel(node.type)}</span><strong>${escapeHtml(node.name)}</strong></button>
-        <span class="branch-count">${count} <span>use case${count === 1 ? '' : 's'}</span></span>
-        <button type="button" class="branch-add" data-add-usecase-node="${node.id}" aria-label="Add use case to ${escapeHtml(node.name)}" title="Add use case">+</button>
-      </div>
-      ${!collapsed ? (node.children || []).map((child) => row(child, depth + 1)).join('') : ''}
+    const rowClass = level === 'process' ? 'board-process' : level === 'subprocess' ? 'board-subprocess' : 'task-chip';
+    return `<div class="${rowClass} node-${level}${count ? ' has-cases' : ''}${Number(state.selectedNodeId) === Number(node.id) ? ' selected' : ''}">
+      ${boardToggle(node)}
+      <span class="node-bullet node-bullet-${level}" aria-hidden="true"></span>
+      <button class="board-node-name" type="button" data-node-id="${node.id}"><strong>${escapeHtml(node.name)}</strong></button>
+      <span class="board-count" title="${count} use cases" aria-label="${count} use cases">${count}</span>
+      <button class="board-add" type="button" data-add-usecase-node="${node.id}" aria-label="Add use case to ${escapeHtml(node.name)}" title="Add use case">+</button>
     </div>`;
   };
-  qs("#process-board").innerHTML = state.hierarchy.map((node) => row(node)).join("") || empty("No matching hierarchy items");
+  const visible = (node) => !populatedOnly || node.counts?.total;
+  qs("#process-board").innerHTML = state.hierarchy.filter(visible).map((process) => {
+    const chainIndex = state.nodes.filter((node) => node.type === 'process').findIndex((node) => Number(node.id) === Number(process.id));
+    const accent = colors[Math.max(0, chainIndex) % colors.length];
+    return `<section class="process-column${state.collapsedBoardNodes.has(Number(process.id)) ? ' collapsed' : ''}" style="--chain-accent:${accent}" aria-label="${escapeHtml(process.name)} value chain">
+      ${nodeRow(process, 'process')}
+      <div class="subprocess-stack${state.collapsedBoardNodes.has(Number(process.id)) ? ' collapsed' : ''}">
+        ${(process.children || []).filter(visible).map((subprocess) => `<div class="subprocess-card${state.collapsedBoardNodes.has(Number(subprocess.id)) ? ' collapsed' : ''}">
+          ${nodeRow(subprocess, 'subprocess')}
+          <div class="task-stack${state.collapsedBoardNodes.has(Number(subprocess.id)) ? ' collapsed' : ''}">
+            ${(subprocess.children || []).filter(visible).map((task) => `<div class="task-branch">${nodeRow(task, 'task')}</div>`).join('')}
+          </div>
+        </div>`).join('')}
+      </div>
+    </section>`;
+  }).join('') || empty("No matching hierarchy items");
 }
 
 function directUseCases(nodeId) {
@@ -258,7 +276,7 @@ function useCaseBranch(uc) {
   return `
     <div class="usecase-branch" data-usecase-id="${uc.id}">
       <div>
-        <strong>${uc.title}</strong>
+        <strong>${escapeHtml(uc.title)}</strong>
         <span>${uc.use_case_type} · ${uc.status}</span>
       </div>
       <button class="btn btn-sm btn-link edit-usecase" data-id="${uc.id}">Edit</button>
@@ -281,7 +299,7 @@ function expandableNodeIds() {
 function boardToggle(node) {
   if (!node.children?.length) return `<span class="board-caret"></span>`;
   const collapsed = state.collapsedBoardNodes.has(Number(node.id));
-  return `<span class="board-caret" data-board-toggle="${node.id}" aria-label="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "+" : "-"}</span>`;
+  return `<button type="button" class="board-caret" data-board-toggle="${node.id}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escapeHtml(node.name)}" aria-expanded="${!collapsed}">${collapsed ? "+" : "-"}</button>`;
 }
 
 function renderSelectedNode() {
@@ -300,7 +318,7 @@ function renderSelectedNode() {
   panel.hidden = false;
   qs("#selected-node-title").textContent = node.name;
   const total = hierarchyNode?.counts?.total || 0;
-  qs("#selected-node-meta").textContent = `${titleCase(node.type)} · ${total} use case${total === 1 ? "" : "s"} · ${node.pillars || "No pillars"}`;
+  qs("#selected-node-meta").textContent = `${hierarchyLevelLabel(node.type)} · ${total} use case${total === 1 ? "" : "s"}`;
   qs("#selected-node-description").textContent = node.description || "No description provided.";
   const descendantIds = new Set();
   const collect = (item) => { if (item) { descendantIds.add(Number(item.id)); (item.children || []).forEach(collect); } };
@@ -323,7 +341,7 @@ function useCaseCard(uc) {
     <div class="case-card">
       <h3>${escapeHtml(uc.title)}</h3>
       <p>${escapeHtml(uc.short_description)}</p>
-      <div class="case-savings">${numberText(uc.monthly_hours_saved)} h saved / month</div>
+      <div class="case-savings"><span>${numberText(uc.monthly_hours_saved)} h saved / month</span><span>${costSavingsText(uc)}</span></div>
       ${uc.tool_url ? `<a href="${escapeHtml(uc.tool_url)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(uc.output_type || 'tool')}</a>` : ''}
       <span class="status-pill ${statusClass(uc.status)}">${uc.status}</span>
       <span class="pill">${uc.use_case_type}</span>
@@ -332,41 +350,49 @@ function useCaseCard(uc) {
   `;
 }
 
+function costSavingsText(uc) {
+  return uc.cost_provided ? `${money(uc.estimated_monthly_savings)} cost saved / month` : 'Cost savings: not provided';
+}
+
 const REGISTRY_COLUMNS = [
   ["title", "Use Case Title", 250], ["problem_statement", "Pain Point / Opportunity", 300],
   ["short_description", "Use Case Description", 300], ["app_tags", "Applications", 190],
   ["pillar", "Pillar", 200], ["process", "Process", 230], ["subprocess", "Sub-process", 210], ["task", "Task", 260],
   ["use_case_type", "Type", 130], ["output_type", "Output", 140], ["tool_url", "Tool Link", 180],
   ["status", "Status", 150], ["monthly_hours_saved", "Hours Saved / Month", 170],
-  ["estimated_monthly_cost", "Current Cost / Month", 170], ["estimated_monthly_savings", "Cost Saved / Month", 170],
-  ["contributor", "Contributor", 180], ["created_date", "Created", 130], ["updated_date", "Updated", 130], ["actions", "", 90],
+  ["estimated_monthly_cost", "Current Cost / Month (USD)", 190], ["estimated_monthly_savings", "Cost Saved / Month (USD)", 190],
+  ["contributor", "Contributor", 180], ["created_date", "Created", 130], ["updated_date", "Updated", 130],
 ];
 let columnWidths = {};
-try { columnWidths = JSON.parse(localStorage.getItem("fast-column-widths") || "{}"); } catch (_) {}
+try {
+  const saved = JSON.parse(localStorage.getItem("fast-column-widths") || "{}");
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+    columnWidths = Object.fromEntries(REGISTRY_COLUMNS.filter(([key]) => Number.isFinite(Number(saved[key])) && Number(saved[key]) >= 90 && Number(saved[key]) <= 900).map(([key]) => [key, Number(saved[key])]));
+  }
+} catch (_) {}
 
 function initRegistry() {
   const table = qs("#usecase-table");
   table.style.width = `${REGISTRY_COLUMNS.reduce((total, [key, , width]) => total + (Number(columnWidths[key]) || width), 0)}px`;
   table.innerHTML = `<colgroup>${REGISTRY_COLUMNS.map(([key, , width]) => `<col data-column="${key}" style="width:${Number(columnWidths[key]) || width}px">`).join('')}</colgroup>
     <thead><tr>${REGISTRY_COLUMNS.map(([key, label]) => `<th scope="col" data-header-column="${key}">${label}${['monthly_hours_saved', 'estimated_monthly_cost', 'estimated_monthly_savings'].includes(key) ? `<button type="button" class="column-sort" data-sort-column="${key}" aria-label="Sort ${label}" title="Sort ${label}">&#8597;</button>` : ''}${key !== 'actions' ? `<span class="column-resizer" data-resize-column="${key}" role="separator" aria-orientation="vertical" aria-label="Resize ${label}" tabindex="0"></span>` : ''}</th>`).join('')}</tr>
-    <tr class="table-filter-row">${REGISTRY_COLUMNS.map(([key]) => `<th>${key === 'actions' ? '' : ['use_case_type', 'output_type', 'status', 'contributor', 'process', 'subprocess', 'task'].includes(key) ? `<select class="table-filter" data-table-filter="${key}" aria-label="Filter ${key}"></select>` : ['monthly_hours_saved', 'estimated_monthly_cost', 'estimated_monthly_savings'].includes(key) ? '' : `<input class="table-filter" data-table-filter="${key}" placeholder="Filter" aria-label="Filter ${key}">`}</th>`).join('')}</tr></thead><tbody></tbody>`;
+    <tr class="table-filter-row">${REGISTRY_COLUMNS.map(([key, label]) => `<th><select class="table-filter" data-table-filter="${key}" aria-label="Filter ${label}"></select></th>`).join('')}</tr></thead><tbody></tbody>`;
 }
 
 function renderUseCaseTable() {
   const rows = filteredRegistryUseCases();
-  const appliedCount = Object.values(state.registryFilters).filter(Boolean).length;
+  const appliedCount = Object.values(state.registryFilters).filter(Boolean).length + (state.registrySearch ? 1 : 0);
   const total = state.useCases.length;
   qs("#registry-count").textContent = `${rows.length} of ${total} use case${total === 1 ? "" : "s"}`;
   qs("#registry-filter-note").textContent = appliedCount ? `${appliedCount} table filter${appliedCount === 1 ? "" : "s"} applied` : "No table filters applied";
   qs("#usecase-table tbody").innerHTML = rows.map((uc) => `<tr>${REGISTRY_COLUMNS.map(([key]) => {
     let value = escapeHtml(uc[key]);
-    if (key === 'title') value = `<button class="registry-title edit-usecase" data-id="${uc.id}">${value}</button>`;
+    if (key === 'title') value = `<strong class="registry-title">${value}</strong>`;
     if (key === 'status') value = `<span class="status-pill ${statusClass(uc.status)}">${value}</span>`;
     if (['pillar', 'app_tags'].includes(key)) value = pillHtml(uc[key]);
     if (key === 'monthly_hours_saved') value = `<strong>${numberText(uc[key])} h</strong>`;
     if (key.startsWith('estimated_monthly_')) value = uc.cost_provided ? money(uc[key]) : '<span class="unpriced">Not provided</span>';
     if (key === 'tool_url') value = uc.tool_url ? `<a href="${escapeHtml(uc.tool_url)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(uc.output_type || 'tool')} &#8599;</a>` : '';
-    if (key === 'actions') value = `<button class="btn btn-sm btn-outline-secondary edit-usecase" data-id="${uc.id}">Edit</button>`;
     return `<td>${value}</td>`;
   }).join('')}</tr>`).join('') || `<tr><td colspan="${REGISTRY_COLUMNS.length}">${empty("No use cases match the current filters")}</td></tr>`;
 }
@@ -374,29 +400,28 @@ function renderUseCaseTable() {
 function populateRegistryFilters() {
   qsa(".table-filter").forEach((control) => {
     const key = control.dataset.tableFilter;
-    if (control.tagName === "SELECT") {
-      let options = [];
-      let label = "All";
-      if (key === "status") options = STATUSES;
-      else if (key === "use_case_type") options = TYPES;
-      else if (key === "output_type") options = OUTPUT_TYPES;
-      else if (key === "contributor") options = state.contributors || [];
-      else if (["process", "subprocess", "task"].includes(key)) options = uniqueRegistryValues(key);
-      else if (key === "sort_cost" || key === "sort_savings") {
-        label = "Sort";
-        options = [
-          { value: "asc", label: "Ascending" },
-          { value: "desc", label: "Descending" },
-        ];
-      }
-      control.innerHTML = `<option value="">${label}</option>` + options.map((option) => {
-        const value = typeof option === "string" ? option : option.value;
-        const text = typeof option === "string" ? option : option.label;
-        return `<option value="${escapeHtml(value)}">${escapeHtml(text)}</option>`;
-      }).join("");
-    }
+    const numeric = ['monthly_hours_saved', 'estimated_monthly_cost', 'estimated_monthly_savings'].includes(key);
+    const values = [...new Set(state.useCases.flatMap((uc) => registryFieldValues(uc, key)))];
+    values.sort((a, b) => numeric && a !== MISSING_FILTER_VALUE && b !== MISSING_FILTER_VALUE ? Number(a) - Number(b) : a.localeCompare(b));
+    control.innerHTML = '<option value="">All</option>' + values.map((value) => {
+      const text = value === MISSING_FILTER_VALUE ? (key.startsWith('estimated_monthly_') ? 'Cost not provided' : 'Not provided') : numeric ? (key === 'monthly_hours_saved' ? numberText(value) + ' h' : money(value)) : value;
+      return `<option value="${escapeHtml(value)}" title="${escapeHtml(text)}">${escapeHtml(text)}</option>`;
+    }).join('');
     control.value = state.registryFilters[key] || "";
+    control.title = control.selectedOptions[0]?.textContent || 'All';
   });
+}
+
+const MISSING_FILTER_VALUE = '__fast_missing__';
+function registryFilterValue(uc, key) {
+  if (key.startsWith('estimated_monthly_') && !uc.cost_provided) return MISSING_FILTER_VALUE;
+  return uc[key] === null || uc[key] === undefined || uc[key] === '' ? MISSING_FILTER_VALUE : String(uc[key]);
+}
+
+function registryFieldValues(uc, key) {
+  if (key !== 'app_tags') return [registryFilterValue(uc, key)];
+  const tags = String(uc.app_tags || '').split(',').map(tag => tag.trim()).filter(Boolean);
+  return tags.length ? tags : [MISSING_FILTER_VALUE];
 }
 
 function filteredRegistryUseCases() {
@@ -406,11 +431,12 @@ function filteredRegistryUseCases() {
   let rows = state.useCases.filter((uc) => Object.entries(filters).every(([key, raw]) => {
     const value = String(raw || "").toLowerCase().trim();
     if (!value) return true;
-    if (["process", "subprocess", "task", "use_case_type", "status", "output_type", "contributor"].includes(key)) {
-      return String(uc[key] || "") === String(raw || "");
-    }
-    return String(uc[key] || "").toLowerCase().includes(value);
+    return registryFieldValues(uc, key).includes(raw);
   }));
+  if (state.registrySearch) {
+    const search = state.registrySearch.toLowerCase().trim();
+    rows = rows.filter(uc => ['title', 'problem_statement', 'short_description', 'app_tags'].some(key => String(uc[key] || '').toLowerCase().includes(search)));
+  }
   if (sortKey) {
     rows = [...rows].sort((a, b) => {
       const delta = Number(a[sortKey] || 0) - Number(b[sortKey] || 0);
@@ -425,8 +451,9 @@ function uniqueRegistryValues(field) {
     .sort((a, b) => String(a).localeCompare(String(b)));
 }
 
-function money(value) {
-  return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 0 });
+function money(value, includeUnit = true) {
+  const amount = Number(value || 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+  return includeUnit ? `${amount} USD` : amount;
 }
 
 function pillHtml(text = "") {
@@ -436,13 +463,13 @@ function pillHtml(text = "") {
 function renderSetup() {
   qs("#setup-nodes").innerHTML = state.nodes.map((node) => `
     <div class="setup-item">
-      <div><strong>${node.name}</strong><small>${titleCase(node.type)} · ${node.pillars || "No pillars"} · ${node.description || ""}</small></div>
+      <div><strong>${escapeHtml(node.name)}</strong><small>${hierarchyLevelLabel(node.type)} · ${escapeHtml(node.description || "")}</small></div>
       <button class="btn btn-sm btn-outline-secondary edit-node" data-id="${node.id}">Edit</button>
     </div>
   `).join("");
   qs("#setup-pillars").innerHTML = state.pillars.map((pillar) => `
     <div class="setup-item">
-      <div><strong>${pillar.name}</strong><small>${pillar.description || ""}</small></div>
+      <div><strong>${escapeHtml(pillar.name)}</strong><small>${escapeHtml(pillar.description || "")}</small></div>
       <button class="btn btn-sm btn-outline-secondary edit-pillar" data-id="${pillar.id}">Edit</button>
     </div>
   `).join("");
@@ -451,7 +478,7 @@ function renderSetup() {
 function fillFormSelects() {
   fillHierarchyPicker();
   const form = qs("#usecase-form");
-  form.elements.pillar_id.innerHTML = '<option value="">No additional pillar</option>' + state.pillars.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
+  form.elements.pillar_id.innerHTML = '<option value="">No pillar</option>' + state.pillars.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
   form.elements.output_type.innerHTML = '<option value="">Select output type</option>' + OUTPUT_TYPES.map((type) => `<option>${type}</option>`).join("");
   form.elements.contributor_choice.innerHTML = '<option value="">Select contributor</option>' + (state.contributors || []).map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("") + '<option value="__new__">Add new contributor...</option>';
   if (!state.contributors?.length) form.elements.contributor_choice.value = "__new__";
@@ -459,8 +486,7 @@ function fillFormSelects() {
   qsa('[name="use_case_type"]').forEach((select) => { select.innerHTML = TYPES.map((t) => `<option>${t}</option>`).join(""); });
   qsa('[name="status"]').forEach((select) => { select.innerHTML = STATUSES.map((s) => `<option>${s}</option>`).join(""); });
   qsa('[name="type"]').forEach((select) => { select.innerHTML = ["process", "subprocess", "task"].map((t) => `<option value="${t}">${titleCase(t)}</option>`).join(""); });
-  qsa('[name="parent_id"]').forEach((select) => { select.innerHTML = `<option value="">No parent</option>` + state.nodes.map((n) => `<option value="${n.id}">${titleCase(n.type)} · ${pathForNode(n)}</option>`).join(""); });
-  qsa('[name="pillar_ids"]').forEach((select) => { select.innerHTML = state.pillars.map((p) => `<option value="${p.id}">${p.name}</option>`).join(""); });
+  fillNodeParentOptions();
 }
 
 function optionsHtml(nodes, placeholder) {
@@ -471,7 +497,9 @@ function syncContributorInput() {
   const form = qs("#usecase-form");
   const isNew = form.elements.contributor_choice.value === "__new__";
   qs("#new-contributor-label").hidden = !isNew;
-  form.elements.contributor.required = isNew;
+  form.elements.new_contributor.required = isNew;
+  form.elements.new_contributor.disabled = !isNew;
+  form.elements.new_contributor.setCustomValidity('');
 }
 
 function fillHierarchyPicker(selection = {}) {
@@ -526,16 +554,17 @@ function empty(message) {
 }
 
 function formData(form) {
-  if (form.id === "usecase-form") syncHierarchyNodeId(form);
+  const formId = form.getAttribute('id');
+  if (formId === "usecase-form") syncHierarchyNodeId(form);
   const data = Object.fromEntries(new FormData(form).entries());
-  if (form.id === "node-form") data.pillar_ids = qsa('[name="pillar_ids"] option:checked', form).map((o) => Number(o.value));
   if (data.node_id) data.node_id = Number(data.node_id);
   if (data.parent_id) data.parent_id = Number(data.parent_id);
   ["effort_value", "frequency_per_month", "savings_percent"].forEach((field) => {
     if (field in data) data[field] = Number(data[field] || 0);
   });
-  if (form.id === "usecase-form") {
-    data.contributor = data.contributor_choice === "__new__" ? data.contributor.trim() : data.contributor_choice;
+  if (formId === "usecase-form") {
+    data.contributor = data.contributor_choice === "__new__" ? String(data.new_contributor || '').trim() : data.contributor_choice;
+    delete data.new_contributor;
     delete data.contributor_choice;
   }
   delete data.process_id;
@@ -553,10 +582,16 @@ function updateEstimatePreview() {
   const monthlySavings = monthlyCost * savings / 100;
   const effort = Number(form.elements.effort_value.value || 0) / (form.elements.effort_unit.value === "Minutes" ? 60 : 1);
   const hoursSaved = effort * frequency * savings / 100;
+  const hasFrequency = form.elements.frequency_per_month.value !== '';
+  const hasCost = form.elements.cost_per_run.value !== '';
+  const hasEffort = form.elements.effort_value.value !== '';
+  const hasSavings = form.elements.savings_percent.value !== '';
   qs("#estimate-preview").innerHTML = `
-    <div><span>Current hours / month</span><strong>${numberText(effort * frequency)} h</strong></div>
-    <div><span>Hours saved / month</span><strong>${numberText(hoursSaved)} h</strong></div>
-    <div><span>Cost saved / month</span><strong>${form.elements.cost_per_run.value !== "" ? money(monthlySavings) : "Cost not provided"}</strong></div>
+    <div><span>Hours saved / run</span><strong data-estimate="run-hours">${hasEffort && hasSavings ? numberText(effort * savings / 100) + ' h' : 'Enter effort and savings %'}</strong></div>
+    <div><span>Cost saved / run</span><strong data-estimate="run-cost">${hasCost && hasSavings ? money(cost * savings / 100) : 'Cost not provided'}</strong></div>
+    <div><span>Hours saved / month</span><strong data-estimate="monthly-hours">${hasFrequency && hasEffort && hasSavings ? numberText(hoursSaved) + ' h' : 'Enter monthly frequency'}</strong></div>
+    <div><span>Cost saved / month</span><strong data-estimate="monthly-cost">${hasCost && hasFrequency && hasSavings ? money(monthlySavings) : !hasCost ? 'Cost not provided' : 'Enter monthly frequency'}</strong></div>
+    ${hasSavings && savings === 0 ? '<p class="estimate-note">Savings is set to 0%. Increase it to estimate automation benefits.</p>' : ''}
   `;
 }
 
@@ -579,6 +614,9 @@ function openUseCase(id = null, nodeId = null) {
     fillHierarchyPicker(hierarchySelectionForNode(uc.node_id));
     form.elements.effort_value.value = Number(uc.effort_hours) * (uc.effort_unit === "Minutes" ? 60 : 1);
     form.elements.cost_per_run.value = uc.cost_provided ? uc.cost_per_run : "";
+    if (!(state.contributors || []).includes(uc.contributor)) {
+      form.elements.contributor_choice.add(new Option(uc.contributor, uc.contributor));
+    }
     form.elements.contributor_choice.value = uc.contributor;
     updateEstimatePreview();
   }
@@ -590,22 +628,37 @@ function openNode(id = null) {
   const form = qs("#node-form");
   form.reset();
   fillFormSelects();
+  qs('#node-error').hidden = true;
+  form.elements.type.disabled = Boolean(id);
   qs("#delete-node").style.display = id ? "block" : "none";
   form.elements.id.value = id || "";
+  let parentId = '';
   if (id) {
     const node = state.nodes.find((item) => Number(item.id) === Number(id));
+    parentId = node.parent_id || '';
     Object.entries(node).forEach(([key, value]) => {
       if (form.elements[key]) form.elements[key].value = value ?? "";
     });
-    const ids = String(node.pillar_ids || "").split(",");
-    qsa('[name="pillar_ids"] option', form).forEach((option) => { option.selected = ids.includes(option.value); });
   }
+  fillNodeParentOptions(String(parentId));
   showModal("#nodeModal");
 }
+
+function fillNodeParentOptions(selection = '') {
+  const form = qs('#node-form');
+  const type = form.elements.type.value;
+  const expected = type === 'subprocess' ? 'process' : type === 'task' ? 'subprocess' : null;
+  form.elements.parent_id.innerHTML = `<option value="">${expected ? 'Select ' + hierarchyLevelLabel(expected) : 'No parent'}</option>` + state.nodes.filter(node => node.type === expected).map(node => `<option value="${node.id}">${escapeHtml(pathForNode(node))}</option>`).join('');
+  form.elements.parent_id.value = selection;
+  form.elements.parent_id.disabled = !expected;
+  form.elements.parent_id.required = Boolean(expected);
+}
+qs('#node-form [name="type"]').addEventListener('change', () => fillNodeParentOptions());
 
 function openPillar(id = null) {
   const form = qs("#pillar-form");
   form.reset();
+  qs('#pillar-error').hidden = true;
   qs("#delete-pillar").style.display = id ? "block" : "none";
   form.elements.id.value = id || "";
   if (id) {
@@ -617,16 +670,31 @@ function openPillar(id = null) {
   showModal("#pillarModal");
 }
 
+const modalFocus = new WeakMap();
 function showModal(selector) {
   const modal = qs(selector);
+  modalFocus.set(modal, document.activeElement);
   modal.classList.add("show");
   modal.setAttribute("aria-hidden", "false");
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  const title = qs('.modal-title', modal);
+  title.id ||= modal.id + '-title';
+  modal.setAttribute('aria-labelledby', title.id);
+  qs('.app-frame').inert = true;
   document.body.style.overflow = "hidden";
+  (qs('input:not([type="hidden"]):not(:disabled), select:not(:disabled)', modal) || qs('button', modal) || modal).focus();
 }
 
 function hideModal(selectorOrElement) {
   const modal = typeof selectorOrElement === "string" ? qs(selectorOrElement) : selectorOrElement;
   modal.classList.remove("show");
+  const other = qsa('.modal.show').at(-1);
+  qs('.app-frame').inert = Boolean(other);
+  const previous = modalFocus.get(modal);
+  if (other) other.focus();
+  else if (previous?.isConnected) previous.focus();
+  else qs('.section-tabs .active')?.focus();
   modal.setAttribute("aria-hidden", "true");
   if (!qs(".modal.show")) document.body.style.overflow = "";
 }
@@ -715,7 +783,7 @@ document.addEventListener("click", async (event) => {
   }
   if (target.closest("#reset-column-widths")) {
     columnWidths = {};
-    localStorage.removeItem("fast-column-widths");
+    try { localStorage.removeItem("fast-column-widths"); } catch (_) {}
     initRegistry();
     populateRegistryFilters();
     renderUseCaseTable();
@@ -740,6 +808,7 @@ document.addEventListener("click", async (event) => {
   }
   if (target.matches("#reset-registry-filters")) {
     state.registryFilters = {};
+    state.registrySearch = '';
     state.registrySort = null;
     qsa('[data-header-column]').forEach((header) => header.removeAttribute('aria-sort'));
     qsa(".table-filter").forEach((control) => { control.value = ""; });
@@ -761,13 +830,12 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener("input", (event) => {
   if (event.target.matches("#global-search")) {
-    state.registryFilters.title = event.target.value;
-    const titleFilter = qs('[data-table-filter="title"]');
-    if (titleFilter) titleFilter.value = event.target.value;
+    state.registrySearch = event.target.value;
     renderUseCaseTable();
     return;
   }
   if (!event.target.matches(".table-filter")) return;
+  event.target.title = event.target.selectedOptions[0]?.textContent || 'All';
   state.registryFilters[event.target.dataset.tableFilter] = event.target.value;
   if (event.target.dataset.tableFilter === "sort_cost") {
     state.registryFilters.sort_savings = "";
@@ -777,7 +845,6 @@ document.addEventListener("input", (event) => {
     state.registryFilters.sort_cost = "";
     qs('[data-table-filter="sort_cost"]').value = "";
   }
-  if (event.target.dataset.tableFilter === "title") qs("#global-search").value = event.target.value;
   renderUseCaseTable();
 });
 
@@ -792,19 +859,17 @@ document.addEventListener("change", (event) => {
     state.registryFilters.sort_cost = "";
     qs('[data-table-filter="sort_cost"]').value = "";
   }
-  if (event.target.dataset.tableFilter === "title") qs("#global-search").value = event.target.value;
   renderUseCaseTable();
 });
 
-qsa("#usecase-form input").forEach((input) => {
-  input.addEventListener("input", () => {
-    if (["effort_value", "cost_per_run", "frequency_per_month", "savings_percent"].includes(input.name)) updateEstimatePreview();
-  });
+qs('#usecase-form').addEventListener('input', (event) => {
+  if (["effort_value", "effort_unit", "cost_per_run", "frequency_per_month", "savings_percent"].includes(event.target.name)) updateEstimatePreview();
+  if (event.target.name === 'contributor_choice') syncContributorInput();
 });
 
 qs("#usecase-form").addEventListener("change", (event) => {
   const form = qs("#usecase-form");
-  if (event.target.name === "effort_unit") updateEstimatePreview();
+  if (["effort_value", "effort_unit", "cost_per_run", "frequency_per_month", "savings_percent"].includes(event.target.name)) updateEstimatePreview();
   if (event.target.name === "contributor_choice") syncContributorInput();
   if (event.target.name === "process_id") {
     fillHierarchyPicker({ process_id: event.target.value });
@@ -840,7 +905,7 @@ qs("#hierarchy-file").addEventListener("change", async () => {
   }
   const result = await response.json();
   form.reset();
-  alert(`Imported ${result.processes} processes, ${result.subprocesses} sub-processes, ${result.tasks} task entries, and ${result.pillars} pillars.`);
+  alert(`Imported ${result.processes} processes, ${result.subprocesses} sub-processes and ${result.tasks} task entries.`);
   state.selectedNodeId = null;
   await refresh();
 });
@@ -872,6 +937,26 @@ qs("#admin-login-form").addEventListener("submit", async (event) => {
   }
 });
 
+qs('#pillar-file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const result = qs('#pillar-import-result');
+  const data = new FormData();
+  data.append('file', file);
+  result.textContent = 'Importing pillars...';
+  try {
+    const response = await fetch('/api/pillars/import', { method: 'POST', body: data });
+    const payload = await response.json();
+    if (!response.ok) {
+      if (response.status === 401) showAdminLogin();
+      throw new Error(payload.error || 'Pillar import failed');
+    }
+    result.textContent = `${payload.imported} pillars added or updated.`;
+    await refresh();
+  } catch (err) { result.textContent = err.message; }
+  finally { event.target.value = ''; }
+});
+
 qsa(".filter-panel select").forEach((select) => {
   select.addEventListener("change", async () => {
     state.filters[select.id.replace("filter-", "")] = select.value;
@@ -882,6 +967,7 @@ qsa(".filter-panel select").forEach((select) => {
 
 qs("#usecase-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  syncContributorInput();
   const error = qs("#usecase-error");
   error.hidden = true;
   const submit = event.target.querySelector('[type="submit"]');
@@ -905,23 +991,29 @@ qs("#usecase-form").addEventListener("submit", async (event) => {
 
 qs("#node-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = formData(event.target);
-  const id = data.id;
-  delete data.id;
-  await api(id ? `/api/nodes/${id}` : "/api/nodes", { method: id ? "PUT" : "POST", body: JSON.stringify(data) });
-  hideModal("#nodeModal");
-  await refresh();
+  await submitSetupForm(event.target, '/api/nodes', '#nodeModal', '#node-error');
 });
 
 qs("#pillar-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = formData(event.target);
-  const id = data.id;
-  delete data.id;
-  await api(id ? `/api/pillars/${id}` : "/api/pillars", { method: id ? "PUT" : "POST", body: JSON.stringify(data) });
-  hideModal("#pillarModal");
-  await refresh();
+  await submitSetupForm(event.target, '/api/pillars', '#pillarModal', '#pillar-error');
 });
+
+async function submitSetupForm(form, endpoint, modal, errorSelector) {
+  const button = qs('[type="submit"]', form);
+  const error = qs(errorSelector);
+  error.hidden = true;
+  button.disabled = true;
+  try {
+    const data = formData(form);
+    const id = data.id;
+    delete data.id;
+    await api(id ? `${endpoint}/${id}` : endpoint, {method: id ? 'PUT' : 'POST', body: JSON.stringify(data)});
+    hideModal(modal);
+    await refresh();
+  } catch (err) { error.textContent = err.message; error.hidden = false; }
+  finally { button.disabled = false; }
+}
 
 qs("#delete-usecase").addEventListener("click", async () => {
   const id = qs("#usecase-form").elements.id.value;
@@ -951,10 +1043,24 @@ qs("#delete-pillar").addEventListener("click", async () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") qsa(".modal.show").forEach((modal) => hideModal(modal));
+  const modal = qsa('.modal.show').at(-1);
+  if (!modal) return;
+  if (event.key === 'Escape') { event.preventDefault(); hideModal(modal); }
+  if (event.key === 'Tab') {
+    const controls = qsa('button, input, select, textarea, a[href], [tabindex="0"]', modal).filter(el => !el.disabled && el.getClientRects().length);
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  }
 });
 
 let bulkValidated = false;
+document.addEventListener('toggle', (event) => {
+  if (!event.target.matches('.concentration-topic')) return;
+  const key = event.target.dataset.topicId;
+  if (event.target.open) state.openTopics.add(key);
+  else state.openTopics.delete(key);
+}, true);
 qs('#populated-only').addEventListener('change', renderProcessBoard);
 qs('#bulk-upload-form [name="file"]').addEventListener('change', () => {
   bulkValidated = false;
@@ -1012,7 +1118,7 @@ document.addEventListener('pointerdown', (event) => {
     handle.removeEventListener('pointermove', move);
     handle.removeEventListener('pointerup', end);
     handle.removeEventListener('pointercancel', end);
-    localStorage.setItem('fast-column-widths', JSON.stringify(columnWidths));
+    try { localStorage.setItem('fast-column-widths', JSON.stringify(columnWidths)); } catch (_) {}
   };
   handle.addEventListener('pointermove', move);
   handle.addEventListener('pointerup', end);
@@ -1024,7 +1130,7 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   const key = handle.dataset.resizeColumn;
   setColumnWidth(key, qs(`col[data-column="${key}"]`).getBoundingClientRect().width + (event.key === 'ArrowLeft' ? -20 : 20));
-  localStorage.setItem('fast-column-widths', JSON.stringify(columnWidths));
+  try { localStorage.setItem('fast-column-widths', JSON.stringify(columnWidths)); } catch (_) {}
 });
 initRegistry();
 setActiveSection(qs(".app-section.active")?.id || "dashboard");
